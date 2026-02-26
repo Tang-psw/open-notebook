@@ -1,14 +1,19 @@
 # Build stage
 FROM python:3.12-slim-bookworm AS builder
 
+# 替换Debian源为阿里云（适配bookworm正确路径，无404）
+RUN echo "deb http://mirrors.aliyun.com/debian/ bookworm main contrib non-free non-free-firmware" > /etc/apt/sources.list && \
+    echo "deb http://mirrors.aliyun.com/debian/ bookworm-updates main contrib non-free non-free-firmware" >> /etc/apt/sources.list
+
 # Install uv using the official method
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 # Install system dependencies required for building certain Python packages
 # Add Node.js 20.x LTS for building frontend
-RUN apt-get update && apt-get upgrade -y && apt-get install -y \
+# 仅添加gnupg2解决gpg命令缺失，其余完全保留你的原始逻辑，去掉upgrade
+RUN apt-get update && apt-get install -y \
     gcc g++ git make \
-    curl \
+    curl gnupg2 ca-certificates \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y nodejs \
     && rm -rf /var/lib/apt/lists/*
@@ -19,6 +24,8 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
+# 仅添加uv国内源（不改动其他）
+ENV UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
 # Set the working directory in the container to /app
 WORKDIR /app
@@ -30,13 +37,24 @@ COPY open_notebook/__init__.py ./open_notebook/__init__.py
 # Install dependencies with optimizations (this layer will be cached unless dependencies change)
 RUN uv sync --frozen --no-dev
 
+# 激活虚拟环境（关键！）
+ENV VIRTUAL_ENV=/app/.venv
+ENV PATH="/app/.venv/bin:$PATH"
+
+# 现在 python 命令会使用虚拟环境中的解释器
+RUN python -c "import tiktoken; enc = tiktoken.get_encoding('o200k_base'); print('Cache OK')"
+
 # Copy the rest of the application code
 COPY . /app
 
+COPY ./esperanto/factory.py /app/.venv/lib/python3.12/site-packages/esperanto/factory.py
+
 # Install frontend dependencies and build
 WORKDIR /app/frontend
-RUN npm ci
-RUN npm run build
+# 仅添加npm国内源
+RUN npm config set registry https://registry.npmmirror.com && \
+    npm ci && \
+    npm run build
 
 # Return to app root
 WORKDIR /app
@@ -44,12 +62,17 @@ WORKDIR /app
 # Runtime stage
 FROM python:3.12-slim-bookworm AS runtime
 
+# 替换Debian源为阿里云（适配bookworm正确路径）
+RUN echo "deb http://mirrors.aliyun.com/debian/ bookworm main contrib non-free non-free-firmware" > /etc/apt/sources.list && \
+    echo "deb http://mirrors.aliyun.com/debian/ bookworm-updates main contrib non-free non-free-firmware" >> /etc/apt/sources.list
+
 # Install runtime system dependencies including curl for SurrealDB installation
 # Add Node.js 20.x LTS for running frontend
-RUN apt-get update && apt-get upgrade -y && apt-get install -y \
+# 仅添加gnupg2，去掉upgrade，保留你原始逻辑
+RUN apt-get update && apt-get install -y \
     ffmpeg \
     supervisor \
-    curl \
+    curl gnupg2 ca-certificates \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y nodejs \
     && rm -rf /var/lib/apt/lists/*
@@ -59,6 +82,9 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://install.surrealdb.com | sh
 
 # Install uv using the official method
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+
+# 拷贝tiktoken编码文件进镜像，离线兜底
+COPY ./tiktoken_cache /app/tiktoken_cache
 
 # Set the working directory in the container to /app
 WORKDIR /app
@@ -79,7 +105,9 @@ RUN mkdir -p /app/data /mydata
 
 # Copy and make executable the wait-for-api script
 COPY scripts/wait-for-api.sh /app/scripts/wait-for-api.sh
+COPY scripts/wait-for-surreal.sh /app/scripts/wait-for-surreal.sh
 RUN chmod +x /app/scripts/wait-for-api.sh
+RUN chmod +x /app/scripts/wait-for-surreal.sh
 
 # Expose ports for Frontend and API
 EXPOSE 8502 5055
@@ -90,14 +118,8 @@ COPY supervisord.single.conf /etc/supervisor/conf.d/supervisord.conf
 # Create log directories
 RUN mkdir -p /var/log/supervisor
 
-# Runtime API URL Configuration
-# The API_URL environment variable can be set at container runtime to configure
-# where the frontend should connect to the API. This allows the same Docker image
-# to work in different deployment scenarios without rebuilding.
-#
-# If not set, the system will auto-detect based on incoming requests.
-# Set API_URL when using reverse proxies or custom domains.
-#
-# Example: docker run -e API_URL=https://your-domain.com/api ...
+ENV AUTH_ENABLED=${AUTH_ENABLED:-dfalse}
+ENV AUTH_PASSWORD=${AUTH_PASSWORD:-}
 
+# Runtime API URL Configuration
 CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]

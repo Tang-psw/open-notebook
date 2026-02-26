@@ -1,4 +1,5 @@
 #!/bin/bash
+
 # Wait for the API to be healthy before starting the frontend
 # This prevents the "Unable to Connect to API Server" error during startup
 
@@ -19,4 +20,5 @@ done
 
 echo "ERROR: API did not become ready within $((MAX_RETRIES * RETRY_INTERVAL)) seconds"
 echo "Starting frontend anyway - users may see connection errors initially"
+
 exit 0  # Exit 0 so frontend still starts (better than nothing)

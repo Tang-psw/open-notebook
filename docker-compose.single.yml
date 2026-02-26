@@ -1,9 +1,10 @@
 services:
   open_notebook_single:
-    # image: lfnovo/open_notebook:v1-latest-single
-    build:
-      context: .
-      dockerfile: Dockerfile.single
+    image: lfnovo/open_notebook:offline20260110
+    container_name: open-notebook-psw
+    #build:
+    #   context: .
+    #  dockerfile: Dockerfile.single
     ports:
       - "8502:8502"  # Next.js Frontend
       - "5055:5055"  # REST API
@@ -12,6 +13,9 @@ services:
     volumes:
       - ./notebook_data:/app/data          # Application data
       - ./surreal_single_data:/mydata      # SurrealDB data
+      - /opt/tiktoken_cache:/app/tiktoken_cache     #tiktoken
+    environment:
+      - TIKTOKEN_CACHE_DIR=/app/tiktoken_cache
     restart: always
     # Single container includes all services: SurrealDB, API, Worker, and Next.js Frontend
     # Access:
